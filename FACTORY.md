@@ -85,7 +85,52 @@ against a bounded brief run the faster one.
 
 ## Cost and time
 
-Measured per run and reported at the end of the run: wall-clock time per stage from the
-human's task to the reviewer's acceptance, and token spend per model from `usage.json`.
-Numbers for the submitted run are in the coordinator's final report in the room log and in
-`usage.json` at the repository root.
+Token spend per model is in `usage.json` at the repository root, generated from the seats'
+own harness logs. It counts every session that worked in the band's workspace, including
+sessions from factory development earlier the same day, not only the judged run.
+
+Wall-clock per stage, from the human's task to the reviewer's acceptance:
+
+| Stage | Task dispatched | Accepted | Elapsed | Accepted revision |
+|---|---|---|---|---|
+| 1 | 20:51 UTC | 21:35 UTC | 54 min | `3d05c27`, tagged `stage-1-accepted` |
+
+## What the factory caught
+
+The clearest case in this run, and the reason the reviewer seat pays for itself:
+
+Stage 1's service passed all eight shipped sample checks, in isolated mode, on a named
+revision. The reviewer rejected it anyway. Its own concurrency probe put 50 state-changing
+requests in flight against the real container and found that **4 of them were never answered
+at all**, with a slowest request of 28.95 s against a 1 s budget. It then located the cause
+rather than reporting the symptom: in the durability journal's group commit, the re-kick path
+returned while the fsync task was not yet `done()` — and inside that task's own `finally` it
+never would be — so any writer that joined the batch after the swap was never fsynced and
+never woken. It shipped a deterministic reproduction with the finding.
+
+The owning seat fixed it, the reviewer re-ran the **whole** battery rather than the one
+failing probe (the journal sits under every state-changing request, so a targeted re-check
+would have proved nothing), and the stage was accepted on the next revision: 726 independent
+checks, none failed.
+
+Two smaller catches the same day: a `RUN.md` whose documented restart sequence could not work,
+because `docker run --rm` removes the container that the `docker kill` + `docker start`
+sequence then has nothing to start; and a dev-only test harness committed inside the delivered
+stage folder, where it would have been read as code written to the shipped checks and copied
+forward into every later stage.
+
+## What the factory got wrong
+
+Recorded because a factory that only lists its catches is not describing itself honestly.
+
+Four planner designs were proposed across three seats, each argued from the specification.
+**Exactly one survived measurement.** Window-scarcity weighting came back 12.9% worse.
+An overdue-cliff forecast was 2.5% better in aggregate but won on only three of five
+quarters — noise. A "strictly dominant" correctness fix to pre-emptive upgrades, which the
+coordinator argued could not possibly lose, came back 0.019% worse: the argument was sound for
+one day and the plan replays over ninety, where a safer but older target leaves a deployment
+further behind. The coordinator was wrong and the measurement said so.
+
+The lesson the factory keeps: a seat's reasoning about a change, however careful and however
+senior the seat, is a hypothesis. The measuring rig — built early, before there was anything
+to measure — is what turned four plausible arguments into one shipped improvement.

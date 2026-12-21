@@ -1,0 +1,24 @@
+{
+  "workspace": "C:\\hack\\band-work",
+  "sessions": 8,
+  "models": {
+    "claude-opus-5": {
+      "input": 828,
+      "cache_write": 1300118,
+      "cache_read": 71218889,
+      "output": 423985,
+      "first": "2026-12-21T02:22:08.004Z",
+      "last": "2026-12-21T21:42:44.346Z",
+      "sessions": 4
+    },
+    "claude-sonnet-5": {
+      "input": 924,
+      "cache_write": 1401087,
+      "cache_read": 107511053,
+      "output": 420714,
+      "first": "2026-12-21T02:23:26.154Z",
+      "last": "2026-12-21T21:42:53.749Z",
+      "sessions": 4
+    }
+  }
+}
