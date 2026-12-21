@@ -87,11 +87,10 @@ class Journal:
             fd = self._fh.fileno()
         try:
             await loop.run_in_executor(None, os.fsync, fd)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - delivered to waiters, not re-raised
             for fut in batch:
                 if not fut.done():
                     fut.set_exception(exc)
-            raise
         else:
             for fut in batch:
                 if not fut.done():
