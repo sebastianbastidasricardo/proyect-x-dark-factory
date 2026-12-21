@@ -47,6 +47,10 @@ class State:
 
         # (deployment_id, advisory_id) -> {"package","version","opened_day","fix_by"}
         self.exposures: dict[tuple[str, str], dict] = {}
+        # deployment_id -> set(advisory_id): the open exposures of that deployment, kept in
+        # lockstep with `exposures` so a scan only ever touches its own deployment's slice
+        # instead of scanning every open exposure in the fleet.
+        self.exposures_by_deployment: dict[str, set[str]] = {}
 
         self.plans: dict[int, dict] = {}  # day -> {"day","slots","upgrades"}
 
@@ -98,6 +102,23 @@ class State:
         lst = self.released_by_package.setdefault(package, [])
         bisect.insort(lst, version)
 
+    def _open_exposure(self, deployment_id: str, advisory_id: str, package: str, version: tuple, opened_day: int, severity: int) -> None:
+        self.exposures[(deployment_id, advisory_id)] = {
+            "package": package,
+            "version": version,
+            "opened_day": opened_day,
+            "fix_by": fix_by(opened_day, severity),
+        }
+        self.exposures_by_deployment.setdefault(deployment_id, set()).add(advisory_id)
+
+    def _close_exposure(self, deployment_id: str, advisory_id: str) -> None:
+        del self.exposures[(deployment_id, advisory_id)]
+        slice_ = self.exposures_by_deployment.get(deployment_id)
+        if slice_ is not None:
+            slice_.discard(advisory_id)
+            if not slice_:
+                del self.exposures_by_deployment[deployment_id]
+
     def apply_advisory(
         self, advisory_id: str, package: str, ranges: list[dict], severity: int, likelihood: int, day: int
     ) -> None:
@@ -115,15 +136,8 @@ class State:
             if package not in dep["packages"]:
                 continue
             ver = dep["packages"][package]
-            if version_in_any_range(ver, ranges):
-                key = (deployment_id, advisory_id)
-                if key not in self.exposures:
-                    self.exposures[key] = {
-                        "package": package,
-                        "version": ver,
-                        "opened_day": day,
-                        "fix_by": fix_by(day, severity),
-                    }
+            if version_in_any_range(ver, ranges) and (deployment_id, advisory_id) not in self.exposures:
+                self._open_exposure(deployment_id, advisory_id, package, ver, day, severity)
 
     def apply_exploited(self, advisory_id: str, day: int) -> None:
         self.advisories[advisory_id]["exploited_day"] = day
@@ -132,31 +146,24 @@ class State:
         dep = self.deployments[deployment_id]
         new_packages = dict(packages)
 
-        for (did, aid) in [k for k in self.exposures if k[0] == deployment_id]:
-            exp = self.exposures[(did, aid)]
+        for aid in list(self.exposures_by_deployment.get(deployment_id, ())):
             adv = self.advisories[aid]
             pkg = adv["package"]
             if pkg in new_packages and version_in_any_range(new_packages[pkg], adv["ranges"]):
-                exp["version"] = new_packages[pkg]
+                self.exposures[(deployment_id, aid)]["version"] = new_packages[pkg]
             else:
-                del self.exposures[(did, aid)]
+                self._close_exposure(deployment_id, aid)
 
         dep["packages"] = new_packages
         dep["last_scan_day"] = day
 
         for pkg, ver in new_packages.items():
             for aid in self.advisories_by_package.get(pkg, []):
-                key = (deployment_id, aid)
-                if key in self.exposures:
+                if (deployment_id, aid) in self.exposures:
                     continue
                 adv = self.advisories[aid]
                 if version_in_any_range(ver, adv["ranges"]):
-                    self.exposures[key] = {
-                        "package": pkg,
-                        "version": ver,
-                        "opened_day": day,
-                        "fix_by": fix_by(day, adv["severity"]),
-                    }
+                    self._open_exposure(deployment_id, aid, pkg, ver, day, adv["severity"])
 
     def apply_change(self, deployment_id: str, day: int, criticality: int | None, windows: list[int] | None) -> None:
         dep = self.deployments[deployment_id]
@@ -204,9 +211,14 @@ class State:
         }
 
     def sorted_open_exposures(self, deployment_ids: set[str] | None) -> list[tuple[str, str]]:
-        keys = list(self.exposures.keys())
-        if deployment_ids is not None:
-            keys = [k for k in keys if k[0] in deployment_ids]
+        if deployment_ids is None:
+            keys = list(self.exposures.keys())
+        else:
+            keys = [
+                (did, aid)
+                for did in deployment_ids
+                for aid in self.exposures_by_deployment.get(did, ())
+            ]
         keys.sort()
         return keys
 
@@ -363,12 +375,14 @@ class State:
             self.advisories_by_package.setdefault(a["package"], []).append(a["advisory_id"])
 
         for e in data.get("exposures", []):
-            self.exposures[(e["deployment_id"], e["advisory_id"])] = {
+            did, aid = e["deployment_id"], e["advisory_id"]
+            self.exposures[(did, aid)] = {
                 "package": e["package"],
                 "version": parse_version(e["version"]),
                 "opened_day": e["opened_day"],
                 "fix_by": e["fix_by"],
             }
+            self.exposures_by_deployment.setdefault(did, set()).add(aid)
 
         for p in data.get("plans", []):
             self.plans[p["day"]] = {"day": p["day"], "slots": p["slots"], "upgrades": p["upgrades"]}
