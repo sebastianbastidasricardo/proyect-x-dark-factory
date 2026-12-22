@@ -1,6 +1,7 @@
 """ASGI app: routing, auth, the section-4 order of checks, idempotency (section 12) and
-every endpoint. ``build_app(journal)`` replays the journal synchronously and returns the
-ASGI callable ``app.server`` serves.
+every endpoint, stage-2 shaped: ecosystems beside every package, yanks, freezes, and
+stage-1-document import. ``build_app(journal)`` replays the journal synchronously and
+returns the ASGI callable ``app.server`` serves.
 """
 
 from __future__ import annotations
@@ -10,23 +11,25 @@ import json
 from urllib.parse import unquote_plus
 
 from app.domain import (
+    ECOSYSTEMS,
     ApiError,
     fail,
     is_str,
-    parse_version,
+    parse_version_for,
+    range_to_json,
     require_object,
     validate_criticality,
     validate_day,
+    validate_ecosystem,
     validate_id,
     validate_likelihood,
     validate_limit,
     validate_package,
-    validate_range,
+    validate_range_for,
     validate_severity,
     validate_slots,
     validate_windows,
     validation_failed,
-    version_to_str,
 )
 from app.planner import make_plan
 from app.state import State, validate_import_document
@@ -51,6 +54,8 @@ ROUTE_DEFS = [
     ("GET", ["exposures"], "exposures"),
     ("POST", ["plans"], "plans"),
     ("GET", ["summary"], "summary"),
+    ("POST", ["yanks"], "yanks"),
+    ("POST", ["freezes"], "freezes"),
 ]
 
 PERMISSIONS = {
@@ -65,9 +70,14 @@ PERMISSIONS = {
     "exposures": {"team", "ops"},
     "plans": {"ops"},
     "summary": {"ops"},
+    "yanks": {"feed"},
+    "freezes": {"team", "ops"},
 }
 
-IDEMPOTENT_ENDPOINTS = {"tokens", "releases", "create_advisory", "exploited", "scan", "change", "plans"}
+IDEMPOTENT_ENDPOINTS = {
+    "tokens", "releases", "create_advisory", "exploited", "scan", "change", "plans",
+    "yanks", "freezes",
+}
 
 
 def _match_route(method: str, path: str):
@@ -159,18 +169,16 @@ async def _handle_lifespan(receive, send) -> None:
 
 
 def _replay_release(state: State, args: dict) -> None:
-    state.apply_release(args["package"], parse_version(args["version"]), args["day"])
+    key = parse_version_for(args["ecosystem"], args["version"])
+    state.apply_release(args["ecosystem"], args["package"], key, args["version"], args["day"])
 
 
 def _replay_advisory(state: State, args: dict) -> None:
-    ranges = [
-        {
-            "introduced": parse_version(r["introduced"]) if r["introduced"] is not None else None,
-            "fixed": parse_version(r["fixed"]) if r["fixed"] is not None else None,
-        }
-        for r in args["ranges"]
-    ]
-    state.apply_advisory(args["advisory_id"], args["package"], ranges, args["severity"], args["likelihood"], args["day"])
+    ranges = [validate_range_for(args["ecosystem"], r) for r in args["ranges"]]
+    state.apply_advisory(
+        args["advisory_id"], args["ecosystem"], args["package"], ranges,
+        args["severity"], args["likelihood"], args["day"],
+    )
 
 
 def _replay_exploited(state: State, args: dict) -> None:
@@ -178,7 +186,11 @@ def _replay_exploited(state: State, args: dict) -> None:
 
 
 def _replay_scan(state: State, args: dict) -> None:
-    packages = [(p["package"], parse_version(p["version"])) for p in args["packages"]]
+    packages = []
+    for p in args["packages"]:
+        eco = p.get("ecosystem", "plain")
+        key = parse_version_for(eco, p["version"])
+        packages.append((eco, p["package"], key, p["version"]))
     state.apply_scan(args["deployment_id"], args["day"], packages)
 
 
@@ -194,6 +206,15 @@ def _replay_plan(state: State, args: dict) -> None:
     state.apply_plan(args["day"], args["slots"], args["upgrades"])
 
 
+def _replay_yank(state: State, args: dict) -> None:
+    key = parse_version_for(args["ecosystem"], args["version"])
+    state.apply_yank(args["ecosystem"], args["package"], key)
+
+
+def _replay_freeze(state: State, args: dict) -> None:
+    state.apply_freeze(args["deployment_id"], args["from"], args["until"])
+
+
 _REPLAY_OPS = {
     "release": _replay_release,
     "advisory": _replay_advisory,
@@ -202,6 +223,8 @@ _REPLAY_OPS = {
     "change": _replay_change,
     "token": _replay_token,
     "plan": _replay_plan,
+    "yank": _replay_yank,
+    "freeze": _replay_freeze,
 }
 
 
@@ -296,8 +319,10 @@ def _validate_reset_body(body) -> dict:
         "all_tokens_ever": [],
         "deployments": deployments,
         "releases": [],
+        "yanked": [],
         "advisories": [],
         "exposures": [],
+        "freezes": [],
         "plans": [],
         "highest_day": 0,
         "idempotency": [],
@@ -326,38 +351,37 @@ def _validate_tokens_body(body) -> dict:
 
 
 def _validate_releases_body(body) -> dict:
-    require_object(body, {"package", "version", "day"}, {"package", "version", "day"})
+    require_object(body, {"ecosystem", "package", "version", "day"}, {"package", "version", "day"})
+    ecosystem = validate_ecosystem(body.get("ecosystem"))
     package = validate_package(body["package"])
-    version = parse_version(body["version"])
+    version_key = parse_version_for(ecosystem, body["version"])
     day = validate_day(body["day"])
-    return {"package": package, "version": version, "day": day}
+    return {"ecosystem": ecosystem, "package": package, "version_key": version_key, "version_text": body["version"], "day": day}
 
 
 def _ranges_to_json(ranges: list[dict]) -> list[dict]:
-    return [
-        {
-            "introduced": version_to_str(r["introduced"]) if r["introduced"] is not None else None,
-            "fixed": version_to_str(r["fixed"]) if r["fixed"] is not None else None,
-        }
-        for r in ranges
-    ]
+    return [range_to_json(r) for r in ranges]
 
 
 def _validate_advisory_body(body) -> dict:
     require_object(
-        body, {"advisory_id", "package", "ranges", "severity", "likelihood", "day"},
+        body, {"advisory_id", "ecosystem", "package", "ranges", "severity", "likelihood", "day"},
         {"advisory_id", "package", "ranges", "severity", "likelihood", "day"},
     )
     advisory_id = validate_id(body["advisory_id"], "advisory_id")
+    ecosystem = validate_ecosystem(body.get("ecosystem"))
     package = validate_package(body["package"])
     ranges_raw = body["ranges"]
     if not isinstance(ranges_raw, list) or not (1 <= len(ranges_raw) <= 10):
         raise validation_failed("ranges must have 1..10 entries")
-    ranges = [validate_range(r) for r in ranges_raw]
+    ranges = [validate_range_for(ecosystem, r) for r in ranges_raw]
     severity = validate_severity(body["severity"])
     likelihood = validate_likelihood(body["likelihood"])
     day = validate_day(body["day"])
-    return {"advisory_id": advisory_id, "package": package, "ranges": ranges, "severity": severity, "likelihood": likelihood, "day": day}
+    return {
+        "advisory_id": advisory_id, "ecosystem": ecosystem, "package": package, "ranges": ranges,
+        "severity": severity, "likelihood": likelihood, "day": day,
+    }
 
 
 def _validate_exploited_body(body) -> dict:
@@ -371,16 +395,18 @@ def _validate_scan_body(body) -> dict:
     pkgs_raw = body["packages"]
     if not isinstance(pkgs_raw, list):
         raise validation_failed("packages must be a list")
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     packages = []
     for p in pkgs_raw:
-        require_object(p, {"package", "version"}, {"package", "version"}, where="packages entry")
+        require_object(p, {"ecosystem", "package", "version"}, {"package", "version"}, where="packages entry")
+        eco = validate_ecosystem(p.get("ecosystem"))
         pkg = validate_package(p["package"])
-        ver = parse_version(p["version"])
-        if pkg in seen:
+        key = parse_version_for(eco, p["version"])
+        pkg_key = (eco, pkg)
+        if pkg_key in seen:
             raise validation_failed("package listed twice")
-        seen.add(pkg)
-        packages.append((pkg, ver))
+        seen.add(pkg_key)
+        packages.append((eco, pkg, key, p["version"]))
     return {"day": day, "packages": packages}
 
 
@@ -401,6 +427,28 @@ def _validate_plans_body(body) -> dict:
     return {"day": day, "slots": slots}
 
 
+def _validate_yank_body(body) -> dict:
+    require_object(body, {"ecosystem", "package", "version", "day"}, {"package", "version", "day"})
+    ecosystem = validate_ecosystem(body.get("ecosystem"))
+    package = validate_package(body["package"])
+    version_key = parse_version_for(ecosystem, body["version"])
+    day = validate_day(body["day"])
+    return {"ecosystem": ecosystem, "package": package, "version_key": version_key, "version_text": body["version"], "day": day}
+
+
+def _validate_freeze_body(body) -> dict:
+    require_object(body, {"deployment_id", "from", "until", "day"}, {"deployment_id", "from", "until", "day"})
+    deployment_id = validate_id(body["deployment_id"], "deployment_id")
+    day = validate_day(body["day"])
+    from_day = validate_day(body["from"])
+    until_day = validate_day(body["until"])
+    if from_day < day:
+        raise validation_failed("from must be at least day")
+    if until_day < from_day:
+        raise validation_failed("until must be at least from")
+    return {"deployment_id": deployment_id, "from": from_day, "until": until_day, "day": day}
+
+
 _VALIDATORS = {
     "tokens": _validate_tokens_body,
     "releases": _validate_releases_body,
@@ -409,6 +457,8 @@ _VALIDATORS = {
     "scan": _validate_scan_body,
     "change": _validate_change_body,
     "plans": _validate_plans_body,
+    "yanks": _validate_yank_body,
+    "freezes": _validate_freeze_body,
 }
 
 
@@ -450,19 +500,20 @@ def _do_tokens(state: State, caller: tuple, params: dict, v: dict):
 
 
 def _do_release(state: State, caller: tuple, params: dict, v: dict):
-    key = (v["package"], v["version"])
-    if key in state.releases:
+    key = (v["ecosystem"], v["package"], v["version_key"])
+    if key in state.release_days:
         raise fail(409, "already_released", "already released")
-    state.apply_release(v["package"], v["version"], v["day"])
-    body = {"release": {"package": v["package"], "version": version_to_str(v["version"]), "day": v["day"]}}
-    args = {"package": v["package"], "version": version_to_str(v["version"]), "day": v["day"]}
+    state.apply_release(v["ecosystem"], v["package"], v["version_key"], v["version_text"], v["day"])
+    body = {"release": {"ecosystem": v["ecosystem"], "package": v["package"], "version": v["version_text"], "day": v["day"]}}
+    args = {"ecosystem": v["ecosystem"], "package": v["package"], "version": v["version_text"], "day": v["day"]}
     return 201, body, "release", args
 
 
-def _advisory_response(advisory_id, package, ranges, severity, likelihood, published_day, exploited_day) -> dict:
+def _advisory_response(advisory_id, ecosystem, package, ranges, severity, likelihood, published_day, exploited_day) -> dict:
     return {
         "advisory": {
             "advisory_id": advisory_id,
+            "ecosystem": ecosystem,
             "package": package,
             "ranges": _ranges_to_json(ranges),
             "severity": severity,
@@ -476,10 +527,11 @@ def _advisory_response(advisory_id, package, ranges, severity, likelihood, publi
 def _do_create_advisory(state: State, caller: tuple, params: dict, v: dict):
     if v["advisory_id"] in state.advisories:
         raise fail(409, "already_exists", "advisory already exists")
-    state.apply_advisory(v["advisory_id"], v["package"], v["ranges"], v["severity"], v["likelihood"], v["day"])
-    body = _advisory_response(v["advisory_id"], v["package"], v["ranges"], v["severity"], v["likelihood"], v["day"], None)
+    state.apply_advisory(v["advisory_id"], v["ecosystem"], v["package"], v["ranges"], v["severity"], v["likelihood"], v["day"])
+    body = _advisory_response(v["advisory_id"], v["ecosystem"], v["package"], v["ranges"], v["severity"], v["likelihood"], v["day"], None)
     args = {
         "advisory_id": v["advisory_id"],
+        "ecosystem": v["ecosystem"],
         "package": v["package"],
         "ranges": _ranges_to_json(v["ranges"]),
         "severity": v["severity"],
@@ -494,19 +546,25 @@ def _do_exploited(state: State, caller: tuple, params: dict, v: dict):
     if adv["exploited_day"] is not None:
         raise fail(409, "already_exploited", "advisory already flagged exploited")
     state.apply_exploited(params["advisory_id"], v["day"])
-    body = _advisory_response(adv["advisory_id"], adv["package"], adv["ranges"], adv["severity"], adv["likelihood"], adv["published_day"], v["day"])
+    body = _advisory_response(
+        adv["advisory_id"], adv["ecosystem"], adv["package"], adv["ranges"],
+        adv["severity"], adv["likelihood"], adv["published_day"], v["day"],
+    )
     args = {"advisory_id": params["advisory_id"], "day": v["day"]}
     return 200, body, "exploited", args
 
 
 def _do_scan(state: State, caller: tuple, params: dict, v: dict):
     did = params["deployment_id"]
-    for pkg, ver in v["packages"]:
-        if (pkg, ver) not in state.releases:
-            raise fail(409, "unknown_release", f"{pkg} {version_to_str(ver)} has not been released")
+    for eco, pkg, key, text in v["packages"]:
+        if (eco, pkg, key) not in state.release_days:
+            raise fail(409, "unknown_release", f"{eco}/{pkg} {text} has not been released")
     state.apply_scan(did, v["day"], v["packages"])
     body = {"deployment": state.deployment_view(did, v["day"])}
-    args = {"deployment_id": did, "day": v["day"], "packages": [{"package": p, "version": version_to_str(ver)} for p, ver in v["packages"]]}
+    args = {
+        "deployment_id": did, "day": v["day"],
+        "packages": [{"ecosystem": eco, "package": pkg, "version": text} for eco, pkg, key, text in v["packages"]],
+    }
     return 200, body, "scan", args
 
 
@@ -528,6 +586,33 @@ def _do_plans(state: State, caller: tuple, params: dict, v: dict):
     return 201, body, "plan", args
 
 
+def _do_yank(state: State, caller: tuple, params: dict, v: dict):
+    pkg_key = (v["ecosystem"], v["package"])
+    release_key = (v["ecosystem"], v["package"], v["version_key"])
+    if release_key not in state.release_days:
+        raise fail(409, "unknown_release", "version has not been released")
+    if v["version_key"] in state.yanked.get(pkg_key, ()):
+        raise fail(409, "already_yanked", "release already yanked")
+    original_text = next(text for key, text in state.released_by_package[pkg_key] if key == v["version_key"])
+    state.apply_yank(v["ecosystem"], v["package"], v["version_key"])
+    body = {"yank": {"ecosystem": v["ecosystem"], "package": v["package"], "version": original_text, "day": v["day"]}}
+    args = {"ecosystem": v["ecosystem"], "package": v["package"], "version": v["version_text"], "day": v["day"]}
+    return 200, body, "yank", args
+
+
+def _do_freeze(state: State, caller: tuple, params: dict, v: dict):
+    did = v["deployment_id"]
+    dep = state.deployments.get(did)
+    if dep is None:
+        raise fail(404, "not_found", "unknown deployment_id")
+    if caller[0] == "team" and dep["team_id"] != caller[1]:
+        raise fail(404, "not_found", "unknown deployment_id")
+    state.apply_freeze(did, v["from"], v["until"])
+    body = {"freeze": {"deployment_id": did, "from": v["from"], "until": v["until"], "day": v["day"]}}
+    args = {"deployment_id": did, "from": v["from"], "until": v["until"]}
+    return 201, body, "freeze", args
+
+
 _DOERS = {
     "tokens": _do_tokens,
     "releases": _do_release,
@@ -536,6 +621,8 @@ _DOERS = {
     "scan": _do_scan,
     "change": _do_change,
     "plans": _do_plans,
+    "yanks": _do_yank,
+    "freezes": _do_freeze,
 }
 
 
@@ -546,7 +633,10 @@ _DOERS = {
 
 def _do_get_advisory(state: State, caller: tuple, params: dict):
     adv = state.advisories[params["advisory_id"]]
-    return 200, _advisory_response(adv["advisory_id"], adv["package"], adv["ranges"], adv["severity"], adv["likelihood"], adv["published_day"], adv["exploited_day"])
+    return 200, _advisory_response(
+        adv["advisory_id"], adv["ecosystem"], adv["package"], adv["ranges"],
+        adv["severity"], adv["likelihood"], adv["published_day"], adv["exploited_day"],
+    )
 
 
 def _do_get_deployment(state: State, caller: tuple, params: dict):
@@ -560,7 +650,7 @@ def _do_summary(state: State, caller: tuple, params: dict):
 
 def _parse_exposures_query(qs: str) -> tuple:
     params = _parse_qs(qs)
-    extra = set(params.keys()) - {"deployment_id", "limit", "after"}
+    extra = set(params.keys()) - {"deployment_id", "limit", "after", "ecosystem"}
     if extra:
         raise validation_failed("unknown query parameter")
     limit = 100
@@ -576,10 +666,16 @@ def _parse_exposures_query(qs: str) -> tuple:
         if len(parts) != 2 or not parts[0] or not parts[1]:
             raise validation_failed("after must be <deployment_id>/<advisory_id>")
         after = (parts[0], parts[1])
-    return params.get("deployment_id"), limit, after
+    ecosystem = None
+    if "ecosystem" in params:
+        eco = params["ecosystem"]
+        if eco not in ECOSYSTEMS:
+            raise validation_failed("ecosystem must be plain, wren, heron or crane")
+        ecosystem = eco
+    return params.get("deployment_id"), limit, after, ecosystem
 
 
-def _do_exposures(state: State, caller: tuple, deployment_id, limit: int, after):
+def _do_exposures(state: State, caller: tuple, deployment_id, limit: int, after, ecosystem):
     if deployment_id is not None:
         dep = state.deployments.get(deployment_id)
         if dep is None or (caller[0] == "team" and dep["team_id"] != caller[1]):
@@ -590,7 +686,7 @@ def _do_exposures(state: State, caller: tuple, deployment_id, limit: int, after)
     else:
         allowed_ids = None
 
-    keys = state.sorted_open_exposures(allowed_ids)
+    keys = state.sorted_open_exposures(allowed_ids, ecosystem)
     if after is not None:
         keys = keys[bisect.bisect_right(keys, after):]
     page = keys[: limit + 1]
@@ -609,8 +705,8 @@ def _dispatch_read(state: State, caller: tuple, name: str, params: dict, query_s
     if name == "summary":
         return _do_summary(state, caller, params)
     if name == "exposures":
-        deployment_id, limit, after = _parse_exposures_query(query_string)
-        return _do_exposures(state, caller, deployment_id, limit, after)
+        deployment_id, limit, after, ecosystem = _parse_exposures_query(query_string)
+        return _do_exposures(state, caller, deployment_id, limit, after, ecosystem)
     raise fail(404, "not_found", "unknown path")
 
 
