@@ -93,7 +93,7 @@ Wall-clock per stage, from the human's task to the reviewer's acceptance:
 
 | Stage | Task dispatched | Accepted | Elapsed | Accepted revision |
 |---|---|---|---|---|
-| 1 | 20:51 UTC | 21:35 UTC | 54 min | `3d05c27`, tagged `stage-1-accepted` |
+| 1 | 20:41 UTC | 21:36 UTC | 55 min | `3d05c27`, tagged `stage-1-accepted` |
 
 ## What the factory caught
 
@@ -134,3 +134,34 @@ further behind. The coordinator was wrong and the measurement said so.
 The lesson the factory keeps: a seat's reasoning about a change, however careful and however
 senior the seat, is a hypothesis. The measuring rig — built early, before there was anything
 to measure — is what turned four plausible arguments into one shipped improvement.
+
+## How this run ended
+
+This section was written after the run, outside the room, to record what happened. Times are UTC-5.
+
+| Time | Event |
+|---|---|
+| 21 Dec 15:41 | The task was dispatched once, naming all four specifications |
+| 21 Dec 16:08 | Band Desktop closed because of how it had been launched. It was reopened at 16:10 and the seats continued |
+| 21 Dec 16:36 | Stage 1 accepted at `3d05c27` |
+| 21 Dec 16:59 | All seats stopped: the shared Claude account reached its session usage limit |
+| 21 Dec 21:22 | Band Desktop was restarted. The seats did not resume |
+| 21 Dec 21:31 | **One human message** asked the Coordinator to resume the original task because the limit had reset. It carried no technical guidance |
+| 21 Dec 21:51 | All seats stopped again at the next usage limit. The run ended here |
+
+So this run had two human messages, not one. The Coordinator never posted a final report.
+
+**Stage 2 is unfinished and was not accepted by the Reviewer.** On the shipped checks, outside
+isolated mode, it passed 8 of 8 for stage 1 and 11 of 12 for stage 2. The failing check is the
+dashboard: the Frontend seat wrote the page (`app/dashboard.py`), but the run stopped before the
+Builder seat connected its route. The code was left as the seats wrote it. Stages 3 and 4 were not started.
+
+**What we would change:** give each seat a token budget, use shorter messages, and have the
+Coordinator checkpoint before a usage limit. Four seats sharing one account used up a session
+window in about 20 minutes on the last attempt.
+
+**Outside help.** A separate Claude Code assistant, not a seat, helped the human set up the
+machine, draft the mandates and the dispatch, and prepare this section, the presentation and the
+video. It wrote no stage code. Its sessions are excluded from `usage.json`. The seats ran on a
+Windows host, so `usage.json` was produced with the harness's own counting functions pointed at
+the Windows session logs.

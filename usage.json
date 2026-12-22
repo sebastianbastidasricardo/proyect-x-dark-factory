@@ -3,21 +3,21 @@
   "sessions": 8,
   "models": {
     "claude-opus-5": {
-      "input": 828,
-      "cache_write": 1300118,
-      "cache_read": 71218889,
-      "output": 423985,
+      "input": 1166,
+      "cache_write": 2496433,
+      "cache_read": 144631999,
+      "output": 615389,
       "first": "2026-12-21T02:22:08.004Z",
-      "last": "2026-12-21T21:42:44.346Z",
+      "last": "2026-12-22T02:51:45.579Z",
       "sessions": 4
     },
     "claude-sonnet-5": {
-      "input": 924,
-      "cache_write": 1401087,
-      "cache_read": 107511053,
-      "output": 420714,
+      "input": 1392,
+      "cache_write": 2901247,
+      "cache_read": 232407395,
+      "output": 660373,
       "first": "2026-12-21T02:23:26.154Z",
-      "last": "2026-12-21T21:42:53.749Z",
+      "last": "2026-12-22T02:51:38.918Z",
       "sessions": 4
     }
   }

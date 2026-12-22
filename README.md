@@ -1,10 +1,14 @@
 # Starfield Buildathon 2026 — Exposure
 
-**Track:** `exposure` · **Team:** a four-seat software factory running in Band Desktop.
+**Track:** `exposure` · **Team:** PROYECT X, one person and a four-seat software factory running in Band Desktop.
+
+**Stage reached:** stage 1, accepted by the Reviewer seat. `stage-2/` is included as unfinished work: see
+"How this run ended" in `FACTORY.md`.
 
 This repository holds what the factory produced, not hand-written code. Every file under
 `stage-N/` was written by a coding-agent seat in the room, from the stage's specification,
-and committed by that seat under its own Git identity.
+and committed by that seat under its own Git identity. There is one exception: commit `368e5c9` saves the
+Builder seat's uncommitted stage-2 files, unchanged, after a usage limit stopped the seats.
 
 ## How to read this repository
 
